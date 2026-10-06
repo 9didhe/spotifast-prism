@@ -120,7 +120,7 @@
                 pname = "spotifast";
                 version = (pkgs.lib.importTOML ./Cargo.toml).package.version;
                 src = self;
-                hash = "sha256-Gul8xLTxNC3czHYaSOPCrOY63ZcTo6vkRQijTGUq7qA=";
+                hash = "sha256-uJradS7uWMbCP1Mprctgyn3E/r7i+xmBtMGSuFx0Xvw=";
               };
               # projectm-sys only searches lib, while CMake may otherwise install to lib64.
               postPatch = ''
