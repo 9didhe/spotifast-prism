@@ -116,6 +116,11 @@ When you start a song from a sorted playlist or Liked Songs, it appears in
 the player bar straight away while playback connects. Sorting changes the
 order you hear without rearranging the playlist saved on Spotify.
 
+Sorting by album keeps each album together in disc and track order. A
+descending sort reverses the albums while keeping their songs in track order.
+The transport button spins while the next local song loads, including after
+a skip or a natural track change.
+
 Sorted and filtered views omit unavailable songs and local files from playback.
 The rows stay visible, and selecting a repeated song starts that occurrence. Filtering a playlist or Liked Songs plays only the matching songs,
 including repeated entries. Play is disabled when the view has no playable
@@ -144,6 +149,14 @@ Double-click a playlist, Liked Songs, album, artist, or podcast row in the
 Library sidebar to start playing it. A single click still opens the row's page.
 Pointing at a row's cover art also shows a play button, but only when the
 sidebar is not in compact mode.
+
+Cards and sidebar covers for the context currently playing show **Pause**.
+Clicking that control pauses playback without restarting the collection.
+The selected Shuffle button stays green while hovered.
+
+Blends show **Added By** when Spotify supplies the listener and another
+participant among the song adders. A resolved display name stays visible if
+a later lookup cannot find it.
 
 ## Search from a launcher
 
@@ -372,6 +385,14 @@ window or switching to the Winamp window creates its controls again. Media
 keys and the system's now-playing controls continue working while the window
 is closed.
 
+With **Keep playing in the background** enabled and a tray available, closing
+a minimized window also hides it to the tray. When hidden, Spotifast sleeps
+between pending work and polls idle remote devices less often; tray actions,
+media keys, and backend events still wake it. Windows also requests efficient
+cores for background work while preserving the audio thread's priority.
+Changing the default audio output, such as connecting Bluetooth headphones,
+reopens the output so playback can continue.
+
 For the Winamp mini player, turn off **Show in taskbar** under
 **Settings > Winamp skins**, or **Show in taskbar** in its options menu.
 The choice survives restarts. The mini player stays visible; the tray icon,
@@ -437,6 +458,11 @@ The same play reported both locally and by Spotify appears once.
 The local list is stored in `history.json`. This file is never uploaded;
 librespot reports each new listen separately when playback ends. Settings →
 Storage shows its location and has a **Clear history** button.
+
+History writes replace the file atomically. The resume point is checkpointed
+on track changes and every 30 seconds during playback. Before system sleep or
+session shutdown, Spotifast also saves the session and local history when the
+platform sends an advance notification.
 
 On Windows, the main window's minimize, maximize, and close buttons share the
 top bar with Spotifast's controls. Drag an empty part of that bar to move or

@@ -23,6 +23,8 @@ jobs:
             features: rustls-tls-native-roots
           - os: windows-latest
             features: rustls-tls-native-roots
+          - os: windows-11-arm
+            features: rustls-tls-native-roots
     steps:
       - uses: actions/checkout@v7
       - name: Read the maintained dependency pin

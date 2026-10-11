@@ -1136,6 +1136,43 @@ mod tests {
         assert!(audio.started_at().is_none());
     }
 
+    #[test]
+    fn listening_survives_muted_volume_and_an_output_format_change() {
+        let audio = RenderedAudio::new();
+        let made = MixerSlot::default();
+        let mut render = MixerRender {
+            volume: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            ramp: VolumeRamp::default(),
+            source: None,
+            format: (0, 0),
+            made: Arc::clone(&made),
+        };
+        for rate in [44_100, 48_000] {
+            render.configure(rate, 2);
+            let (mixer, _) = made.lock().unwrap().take().unwrap();
+            let frames = rate / 10;
+            let queued = Queued::new();
+            queued.appended.store(u64::from(frames), Ordering::Relaxed);
+            let mut source = TransitionSource::new(
+                rodio::buffer::SamplesBuffer::new(2, rate, vec![1.0; frames as usize * 2]),
+                Envelope::open(rate, INTERRUPT_FADE),
+                Envelope::open(rate, TRANSPORT_FADE),
+                Arc::clone(&queued),
+                frames,
+            );
+            source.rendered = Some(audio.chunk(rate));
+            mixer.add(source);
+            let mut out = vec![1.0; frames as usize];
+            render.render(&mut out);
+            assert!(out.iter().all(|sample| *sample == 0.0));
+            // Reopening with another format discards the unplayed tail.
+            render.configure(rate * 2, 2);
+            made.lock().unwrap().take();
+            assert_eq!(queued.frames(), 0);
+        }
+        assert_eq!(audio.played(), Duration::from_millis(100));
+    }
+
     /// The buffer setting reaches the device on Windows only (#88), and a
     /// settings file with a wild number in it still opens a stream: the
     /// range is the range whoever wrote the file thought of.
