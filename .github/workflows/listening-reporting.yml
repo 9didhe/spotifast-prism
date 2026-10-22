@@ -2,7 +2,7 @@ name: Listening reporting
 
 on:
   push:
-    branches: [main, codex/update-v0.12.0-reporting]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

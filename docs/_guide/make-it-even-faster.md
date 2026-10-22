@@ -13,6 +13,8 @@ This reduces the work each frame needs for large libraries while preserving
 your chosen sort, pins, and folders.
 
 The main window draws as needed and uses the platform's frame pacing. The
+player bar and mini player visualizers draw at the **Frame rate** chosen in
+Settings > Appearance, 60 by default; a lower rate uses less power. The
 MilkDrop frame-rate setting applies to its separate visualizer window.
 
 ## API rate limits
@@ -20,15 +22,23 @@ MilkDrop frame-rate setting applies to its separate visualizer window.
 Spotify limits how often apps can ask for information. Spotifast normally
 shares this allowance with other listeners and several other music players.
 When that shared connection is busy, your library and search results can take
-longer to load. The top bar shows a spinner while you wait.
+longer to load. The top bar shows a spinner while you wait; hover over it to
+see whether Spotifast is updating your library, checking for updates, or
+waiting for Spotify. Your playlists and Home show what they showed last time
+until the update arrives.
 
 You can reduce those delays by creating a **personal Spotify app**. This is
 a connection registered to your account on Spotify's developer website.
 You do not need to write code or install another player.
 
 Spotifast offers this setup once after you sign in with Premium. Choose
-**Set up personal app** to open Settings, or **Keep shared app** to continue
+**Set up personal app** to open Settings, or **Not now** to continue
 as you are. You can set it up later in Settings.
+
+If Spotify later tells the shared connection it is getting too many
+requests, a banner at the top of the page says Spotify is being slow and
+offers the same setup. It appears at most once a day, and after you close it
+three times it does not come back.
 
 A personal app gives many of your searches and library requests a separate
 allowance. Creating one is free and takes a few minutes, and Spotify requires
@@ -51,7 +61,8 @@ compared with twenty on the shared connection.
 
 Setting up playback on this computer also helps playlists load faster.
 Spotifast can load playlists that would otherwise use the shared allowance
-through its music connection instead.
+through its music connection instead, and while the shared connection is
+busy, your playlist list comes through it too.
 [How it connects](/how-it-connects/) explains which connection each feature uses.
 
 ## Make a Spotify app
