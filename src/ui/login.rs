@@ -755,4 +755,101 @@ mod tests {
             "scrolling must reach Apply above the footer"
         );
     }
+
+    #[test]
+    fn signed_out_login_authorizes_the_configured_personal_app() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::install(&ctx);
+        let root =
+            std::env::temp_dir().join(format!("spotifast-personal-login-{}", std::process::id()));
+        let mut app = App::new(
+            &Waker::default(),
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings {
+                web_client_id: Some("0123456789abcdef0123456789abcdef".into()),
+                ..Default::default()
+            },
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        app.auth = AuthStatus::SignedOut;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 640.0));
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(app, ui, false),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update.unwrap()
+        };
+
+        let _ = frame(&mut app, vec![]);
+        let tree = frame(&mut app, vec![]);
+        let button_bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label() == Some(label) && node.role() == egui::accesskit::Role::Button
+                })
+                .unwrap_or_else(|| panic!("missing accessible button {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let personal = button_bounds("Sign in with Spotify");
+        assert!(personal.y1 <= screen.height() as f64);
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| { node.role() == egui::accesskit::Role::TextInput }),
+            "the personal Client ID is editable before sign-in"
+        );
+
+        let click = |app: &mut App, bounds: egui::accesskit::Rect| {
+            let center = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            frame(app, vec![egui::Event::PointerMoved(center)]);
+            frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        };
+        app.actions.clear();
+        click(&mut app, personal);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::SignIn))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

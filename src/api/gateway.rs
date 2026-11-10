@@ -605,6 +605,27 @@ mod tests {
         assert!(!gateway.shared_available().await, "rate limited");
     }
 
+    #[tokio::test]
+    async fn playlist_library_uses_personal_access_when_no_shared_grant_exists() {
+        let gateway = ApiGateway::new(reqwest::Client::new(), Arc::new(NetActivity::default()));
+        gateway.begin_verification(
+            ApiSource::Personal,
+            provider("personal-only", ApiSource::Personal),
+        );
+        gateway
+            .install(ApiSource::Personal, AccountId::new("same"))
+            .unwrap();
+
+        assert!(gateway.personal_ready());
+        assert!(Arc::ptr_eq(
+            &gateway
+                .client_for(Operation::PlaylistLibrary)
+                .await
+                .unwrap(),
+            &gateway.verification_client(ApiSource::Personal)
+        ));
+    }
+
     /// Popular tracks use local playback even when a personal Web API app is ready.
     #[test]
     fn artist_popular_tracks_can_use_the_playback_session_with_or_without_personal_access() {

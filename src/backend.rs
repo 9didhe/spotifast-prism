@@ -3399,7 +3399,13 @@ impl Worker {
                     }
                     let message = error.to_string();
                     if lease.current() && !message.contains("cancelled") {
-                        let _ = events.send(Event::Error(format!("Sign-in failed: {message}")));
+                        if primary {
+                            let _ = events.send(Event::Auth(AuthStatus::Failed(format!(
+                                "Personal app sign-in failed: {message}"
+                            ))));
+                        } else {
+                            let _ = events.send(Event::Error(format!("Sign-in failed: {message}")));
+                        }
                     }
                     waker.wake();
                     let _ = commands.send(Command::SignInEnded { source, attempt });
@@ -3409,6 +3415,10 @@ impl Worker {
     }
 
     fn configure_personal_web_app(&mut self, client_id: Option<String>) {
+        let removing_only_web_sign_in = client_id.is_none()
+            && self.signed_in
+            && self.api.account().is_some()
+            && self.api.state(ApiSource::Shared).account().is_none();
         let authorization_in_flight = if let Some(cancel) = self.cancel_signin.as_ref() {
             let _ = cancel.send(true);
             self.credentials.invalidate(
@@ -3435,6 +3445,13 @@ impl Worker {
             }
         } else {
             self.pending_authorization = None;
+            if removing_only_web_sign_in {
+                self.signed_in = false;
+                self.premium = None;
+                self.emit(Event::Auth(AuthStatus::Failed(
+                    "Personal app removed. Sign in with Spotify to continue.".into(),
+                )));
+            }
         }
     }
 
@@ -9180,18 +9197,15 @@ mod authorization_tests {
     }
 
     #[test]
-    fn personal_verification_unblocks_sign_in_while_shared_verification_waits() {
+    fn personal_verification_completes_initial_sign_in_without_a_shared_grant() {
         let (runtime, mut worker, events) = worker("personal-first");
         let _entered = runtime.enter();
-        worker
-            .api
-            .set_state(ApiSource::Shared, SessionState::Authorizing);
         verify(&mut worker, ApiSource::Personal, "alice");
         assert!(worker.signed_in);
         assert_eq!(worker.premium, Some(true));
         assert_eq!(
             worker.api.state(ApiSource::Shared),
-            SessionState::Authorizing
+            SessionState::Unavailable
         );
         let emitted: Vec<_> = events.try_iter().collect();
         assert!(
@@ -9212,6 +9226,99 @@ mod authorization_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::Auth(AuthStatus::Connected { .. })))
         );
+    }
+
+    #[test]
+    fn forbidden_personal_verification_shows_allowlist_guidance_and_can_retry() {
+        let (runtime, mut worker, events) = worker("personal-forbidden-retry");
+        let _entered = runtime.enter();
+        worker
+            .api
+            .set_state(ApiSource::Personal, SessionState::Authorizing);
+        worker.on_web_verification_failed(
+            ApiSource::Personal,
+            ApiError::Status {
+                status: 403,
+                message: "Forbidden. Check your Spotify account's Development Mode allowlist and whether Spotify makes this endpoint available to Development Mode apps.".into(),
+            },
+        );
+
+        assert!(!worker.signed_in);
+        assert!(matches!(
+            worker.api.state(ApiSource::Personal),
+            SessionState::Unavailable
+        ));
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Auth(AuthStatus::Refused(SignInProblem::AccountNotAllowed))
+        )));
+
+        worker
+            .api
+            .set_state(ApiSource::Personal, SessionState::Authorizing);
+        verify(&mut worker, ApiSource::Personal, "alice");
+        assert!(worker.signed_in);
+        assert_eq!(worker.api.account(), Some(AccountId::new("alice")));
+    }
+
+    #[test]
+    fn restoring_a_personal_web_grant_starts_personal_account_verification() {
+        let (runtime, mut worker, events) = worker("restore-personal-web");
+        let lease = worker.credentials.lease(CredentialSlot::Personal);
+        let loaded = crate::credentials::Loaded {
+            grant: Some(StoredGrant::Web(crate::auth::StoredToken {
+                client_id: "personal".into(),
+                access_token: "dummy-access".into(),
+                refresh_token: "dummy-refresh".into(),
+                expires_at: u64::MAX,
+                scope: crate::auth::WEB_SCOPES.join(" "),
+            })),
+            warning: None,
+        };
+        worker.restore_pending[CredentialSlot::Personal.index()] = true;
+        worker
+            .api
+            .set_state(ApiSource::Personal, SessionState::Authorizing);
+        let _entered = runtime.enter();
+
+        worker.on_credentials_restored(CredentialSlot::Personal, lease, Ok(loaded));
+
+        assert!(!worker.restore_pending[CredentialSlot::Personal.index()]);
+        assert!(worker.web_tokens[CredentialSlot::Personal.index()].is_some());
+        assert!(matches!(
+            worker.api.state(ApiSource::Personal),
+            SessionState::Authorizing
+        ));
+        assert!(
+            !worker.signed_in,
+            "restored tokens still need /me verification"
+        );
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Auth(AuthStatus::Connecting)))
+        );
+    }
+
+    #[test]
+    fn removing_the_only_personal_web_grant_keeps_playback_authorized() {
+        let (runtime, mut worker, events) = worker("remove-personal-only-web-grant");
+        let _entered = runtime.enter();
+        verify(&mut worker, ApiSource::Personal, "alice");
+        worker.playback_grant = Some(Credentials::with_password("alice", "dummy-grant"));
+        worker.configure_personal_web_app(None);
+
+        assert!(!worker.signed_in);
+        assert_eq!(worker.api.account(), None);
+        assert!(worker.playback_grant.is_some());
+        assert!(matches!(
+            worker.api.state(ApiSource::Personal),
+            SessionState::Unavailable
+        ));
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            Event::Auth(AuthStatus::Failed(message)) if message.contains("Personal app removed")
+        )));
     }
 
     /// The rootlist carries the edit permission for a playlist shared by

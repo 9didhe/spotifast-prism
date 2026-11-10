@@ -75,6 +75,16 @@ fn is_quota_exhausted(body: &str) -> bool {
         .is_some_and(|reason| reason == "QUOTA_EXCEEDED")
 }
 
+fn explain_app_access(source: ApiSource, status: StatusCode, message: &str) -> String {
+    if source == ApiSource::Personal && status == StatusCode::FORBIDDEN {
+        format!(
+            "{message}. Check your Spotify account's Development Mode allowlist and whether Spotify makes this endpoint available to Development Mode apps."
+        )
+    } else {
+        message.to_string()
+    }
+}
+
 /// The endpoint a request asked for, without the host or query: enough to
 /// tell which endpoint spends which app's quota.
 fn logged_path(path: &str) -> &str {
@@ -659,6 +669,7 @@ impl ApiClient {
                         .unwrap_or("request failed")
                         .to_string()
                 });
+            let message = explain_app_access(self.source, status, &message);
             return Err(ApiError::Status {
                 status: status.as_u16(),
                 message,
@@ -1641,6 +1652,22 @@ mod tests {
         );
         assert!(store.lease(slot).load().await.unwrap().grant.is_none());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn forbidden_personal_app_requests_explain_development_mode_access() {
+        let personal = explain_app_access(ApiSource::Personal, StatusCode::FORBIDDEN, "Forbidden");
+        assert!(personal.contains("allowlist"));
+        assert!(personal.contains("Development Mode"));
+        assert!(personal.contains("endpoint available"));
+        assert_eq!(
+            explain_app_access(ApiSource::Shared, StatusCode::FORBIDDEN, "Forbidden"),
+            "Forbidden"
+        );
+        assert_eq!(
+            explain_app_access(ApiSource::Personal, StatusCode::NOT_FOUND, "Not found"),
+            "Not found"
+        );
     }
 
     fn client_with_token(base_url: Option<String>, access_token: &str) -> ApiClient {

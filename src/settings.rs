@@ -339,8 +339,8 @@ pub struct Settings {
     pub middle_click_autoscroll: bool,
     pub search_history: Vec<String>,
     pub show_shortcut_hints: bool,
-    /// An optional personal Spotify Web API application id. The shared
-    /// application remains active for coverage when this is present.
+    /// An optional user-owned Spotify Web API application id. It can be used
+    /// for initial sign-in or alongside the shared app for supported requests.
     pub web_client_id: Option<String>,
     /// Legacy reminder time, retained for older Spotifast versions.
     pub personal_app_nudge_at: Option<String>,

@@ -54,6 +54,12 @@ signed in. Playlists other people own, and every playlist when there is no
 personal app, are read over the librespot session while local playback is
 signed in. See [How It Connects](/how-it-connects/).
 
+Spotify may accept browser approval and then return 403 for a Development Mode
+app if the account is not on its allowlist or the endpoint is not available to
+that app. Spotifast explains this for personal-app requests and verifies `/me`
+before treating the first sign-in as complete. Without a saved shared grant,
+requests use the personal app and remain subject to these restrictions.
+
 ## librespot session
 
 librespot signs in to Spotify and uses the same protocol as Spotify's own

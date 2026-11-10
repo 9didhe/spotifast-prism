@@ -321,15 +321,16 @@ pub async fn refresh(
     client_id: &str,
     refresh_token: &str,
 ) -> std::result::Result<TokenResponse, TokenEndpointError> {
-    token_request(
-        http,
-        &[
-            ("client_id", client_id),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-        ],
-    )
-    .await
+    let form = refresh_form(client_id, refresh_token);
+    token_request(http, &form).await
+}
+
+fn refresh_form<'a>(client_id: &'a str, refresh_token: &'a str) -> [(&'static str, &'a str); 3] {
+    [
+        ("client_id", client_id),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+    ]
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -675,6 +676,56 @@ mod tests {
         assert!(
             parse_request_line("GET /login?error=access_denied&state=s1 HTTP/1.1", "s1").is_err()
         );
+    }
+
+    #[test]
+    fn personal_callback_checks_state_before_accepting_the_code() {
+        let grant = Grant::personal_web_api("personal-client").unwrap();
+        let flow = begin(grant.clone());
+        assert!(flow.url.contains("code_challenge_method=S256"));
+        assert!(flow.url.contains(&format!("state={}", flow.state)));
+        assert!(flow.url.contains("client_id=personal-client"));
+        assert!(flow.url.contains(&format!(
+            "redirect_uri={}",
+            urlencoding::encode(&grant.redirect_uri())
+        )));
+
+        let wrong = "GET /login?code=wrong-code&state=wrong-state HTTP/1.1\r\n";
+        assert!(parse_request_line(wrong, &flow.state).is_err());
+        let correct = format!(
+            "GET /login?code=right-code&state={} HTTP/1.1\r\n",
+            flow.state
+        );
+        assert_eq!(
+            parse_request_line(&correct, &flow.state).unwrap(),
+            "right-code"
+        );
+    }
+
+    #[test]
+    fn personal_refresh_uses_its_client_id_and_keeps_its_refresh_token() {
+        assert_eq!(
+            refresh_form("personal-client", "old-refresh"),
+            [
+                ("client_id", "personal-client"),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "old-refresh"),
+            ]
+        );
+        let refreshed = StoredToken::from_response(
+            "personal-client",
+            TokenResponse {
+                access_token: "new-access".into(),
+                refresh_token: None,
+                expires_in: Some(3600),
+                scope: None,
+            },
+            Some("old-refresh"),
+        )
+        .unwrap();
+        assert_eq!(refreshed.client_id, "personal-client");
+        assert_eq!(refreshed.access_token, "new-access");
+        assert_eq!(refreshed.refresh_token, "old-refresh");
     }
 
     #[test]
