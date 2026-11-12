@@ -156,6 +156,34 @@ pub fn skip_x11_taskbar(window: raw_window_handle::RawWindowHandle) {
     }
 }
 
+/// Windows: takes a window off the screen, or puts it back, without hiding
+/// it from the system (the compositor's cloak). Returns whether the
+/// compositor took the request; any other handle is left alone.
+///
+/// eframe shows a new window before it presents the first frame, so for a
+/// frame or two the compositor drew it empty, a white flash over the
+/// desktop. A window cloaked until it has presented never shows that.
+#[cfg(windows)]
+pub fn cloak(window: raw_window_handle::RawWindowHandle, cloaked: bool) -> bool {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let RawWindowHandle::Win32(handle) = window else {
+        return false;
+    };
+    let value = i32::from(cloaked);
+    // Safety: the handle is this process's live window, and the attribute
+    // is a BOOL read from `value` for the length of the call.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as windows_sys::Win32::Foundation::HWND,
+            DWMWA_CLOAK as u32,
+            (&raw const value).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    result >= 0
+}
+
 #[cfg(target_os = "linux")]
 mod x11 {
     use x11rb::connection::Connection;

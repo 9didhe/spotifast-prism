@@ -637,7 +637,22 @@ pub(crate) fn run() -> eframe::Result<()> {
         };
         #[cfg(not(feature = "demo"))]
         let options = native_options(false, mini, None, geometry);
+        #[cfg(not(windows))]
         let options = profile_options(options);
+        // eframe's own saved window is folded in before this hook runs, so
+        // the hook sees the final word on whether the window opens maximized.
+        #[cfg(windows)]
+        let (options, maximize_deferred) = {
+            let mut options = profile_options(options);
+            let deferred = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let hook_deferred = std::sync::Arc::clone(&deferred);
+            options.window_builder = Some(Box::new(move |builder| {
+                let (builder, defer) = defer_maximize(builder);
+                hook_deferred.store(defer, std::sync::atomic::Ordering::Relaxed);
+                builder
+            }));
+            (options, deferred)
+        };
         #[cfg(windows)]
         let thumbbar_enabled = desktop_surfaces && options.viewport.taskbar != Some(false);
         #[cfg(target_os = "linux")]
@@ -722,6 +737,26 @@ pub(crate) fn run() -> eframe::Result<()> {
                     drag: demo_drag,
                     stalls: fastframe_shell::StallWatch::default(),
                     screen_asked: None,
+                    // Still hidden here: eframe shows it after the first
+                    // frame. Cloaked, it stays off screen until a frame
+                    // has reached it.
+                    #[cfg(windows)]
+                    cloaked: {
+                        use raw_window_handle::HasWindowHandle;
+                        cc.window_handle()
+                            .ok()
+                            .map(|handle| handle.as_raw())
+                            .filter(|&window| spotifast::window::cloak(window, true))
+                            .map(|window| Cloaked { window, passes: 0 })
+                    },
+                    // The hook ran when eframe built the window, before
+                    // this creator.
+                    #[cfg(windows)]
+                    maximize: if maximize_deferred.load(std::sync::atomic::Ordering::Relaxed) {
+                        DeferredMaximize::Ask
+                    } else {
+                        DeferredMaximize::Off
+                    },
                 }))
             }),
         )
@@ -951,6 +986,64 @@ fn demo_native_options(
 #[cfg(test)]
 mod native_window_tests {
     use super::*;
+
+    /// Windows: a window that opens maximized is built unmaximized, at the
+    /// size eframe saved, so it stays hidden until its first frame is drawn.
+    #[test]
+    fn a_maximized_window_is_built_unmaximized_and_maximized_later() {
+        let saved = egui::ViewportBuilder::default()
+            .with_inner_size([2560.0, 1392.0])
+            .with_position([-8.0, -8.0])
+            .with_maximized(true);
+        let (built, deferred) = defer_maximize(saved);
+        assert!(deferred);
+        assert_eq!(built.maximized, None);
+        assert_eq!(built.inner_size, Some(egui::vec2(2560.0, 1392.0)));
+        assert_eq!(built.position, Some(egui::pos2(-8.0, -8.0)));
+
+        for builder in [
+            egui::ViewportBuilder::default(),
+            egui::ViewportBuilder::default().with_maximized(false),
+            egui::ViewportBuilder::default()
+                .with_maximized(true)
+                .with_fullscreen(true),
+        ] {
+            let (built, deferred) = defer_maximize(builder.clone());
+            assert!(!deferred);
+            assert_eq!(built.maximized, builder.maximized);
+        }
+    }
+
+    /// The maximize is asked for once, and the remembered geometry is left
+    /// alone until the window reports it maximized, or a while has passed.
+    #[test]
+    fn a_deferred_maximize_is_asked_once_then_waited_for() {
+        assert!(!DeferredMaximize::Off.holds());
+        assert_eq!(
+            DeferredMaximize::Off.step(Some(false)),
+            (DeferredMaximize::Off, false)
+        );
+
+        let (asked, ask) = DeferredMaximize::Ask.step(Some(false));
+        assert!(ask);
+        assert!(asked.holds());
+        let (waiting, ask) = asked.step(Some(false));
+        assert!(!ask, "asked only once");
+        assert!(waiting.holds());
+        assert_eq!(waiting.step(Some(true)), (DeferredMaximize::Off, false));
+
+        assert_eq!(
+            DeferredMaximize::Ask.step(Some(true)),
+            (DeferredMaximize::Off, false),
+            "already maximized: nothing to ask"
+        );
+
+        let mut state = DeferredMaximize::Ask;
+        for _ in 0..=MAXIMIZE_WAIT_PASSES + 1 {
+            state = state.step(None).0;
+        }
+        assert_eq!(state, DeferredMaximize::Off, "never reported: give up");
+    }
 
     /// A reader that closes the pipe early ends the command quietly.
     #[test]
@@ -1303,6 +1396,86 @@ struct Shell {
     /// Where the window was when it last asked its monitor's refresh rate,
     /// and when.
     screen_asked: Option<(Option<egui::Rect>, std::time::Instant)>,
+    /// A maximize held back until the window shows (see [`defer_maximize`]).
+    #[cfg(windows)]
+    maximize: DeferredMaximize,
+    /// The new window, kept off screen until it has presented a frame (see
+    /// [`spotifast::window::cloak`]).
+    #[cfg(windows)]
+    cloaked: Option<Cloaked>,
+}
+
+/// A window cloaked when it was made, and the logic passes it has had.
+#[cfg(windows)]
+struct Cloaked {
+    window: raw_window_handle::RawWindowHandle,
+    passes: u8,
+}
+
+/// Frames a new window presents before it is uncloaked: the first, then
+/// the one drawn after the deferred maximize, so neither an empty window nor
+/// a resize shows.
+#[cfg(windows)]
+const PRESENTED_BEFORE_UNCLOAK: u8 = 2;
+
+/// Windows: whether a window that opens maximized becomes so only once its
+/// first frame is drawn, and the builder to make it with.
+///
+/// winit maximizes a new window with `ShowWindow(SW_MAXIMIZE)`, which shows
+/// it as well. eframe builds the window hidden and shows it after drawing
+/// the first frame, but a maximized one appeared straight away, before
+/// OpenGL had drawn anything: the screen showed whatever was left in the
+/// graphics memory for as long as the first frame took, then a slow second
+/// resize. Built unmaximized, the window stays hidden until it has a frame.
+/// eframe's saved window gives the size it had while maximized, so it
+/// already covers the screen and the maximize that follows does not move it.
+#[cfg(any(windows, test))]
+fn defer_maximize(mut builder: egui::ViewportBuilder) -> (egui::ViewportBuilder, bool) {
+    // Full screen has a show of its own, and wins over maximized anyway.
+    if builder.maximized != Some(true) || builder.fullscreen == Some(true) {
+        return (builder, false);
+    }
+    builder.maximized = None;
+    (builder, true)
+}
+
+/// A maximize held back by [`defer_maximize`]: asked for on the first pass,
+/// then waited for, so the geometry the app remembers is not taken from the
+/// unmaximized window in between.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeferredMaximize {
+    /// Nothing held back, or done.
+    Off,
+    /// Not asked for yet.
+    Ask,
+    /// Asked for this many passes ago.
+    Asked(u8),
+}
+
+/// Passes to wait for the window to report itself maximized before the app
+/// goes back to remembering its geometry as it is.
+#[cfg(any(windows, test))]
+const MAXIMIZE_WAIT_PASSES: u8 = 30;
+
+#[cfg(any(windows, test))]
+impl DeferredMaximize {
+    /// Whether the window's geometry is still to be left unrecorded.
+    fn holds(self) -> bool {
+        self != Self::Off
+    }
+
+    /// The next state, given whether the window says it is maximized, and
+    /// whether to ask for the maximize in this pass.
+    fn step(self, maximized: Option<bool>) -> (Self, bool) {
+        match self {
+            Self::Off => (Self::Off, false),
+            _ if maximized == Some(true) => (Self::Off, false),
+            Self::Ask => (Self::Asked(0), true),
+            Self::Asked(passes) if passes >= MAXIMIZE_WAIT_PASSES => (Self::Off, false),
+            Self::Asked(passes) => (Self::Asked(passes + 1), false),
+        }
+    }
 }
 
 impl Shell {
@@ -1337,6 +1510,19 @@ impl Shell {
             fastframe_shell::window::recover_offscreen(ctx, frame);
         }
         self.read_screen_hz(ctx, frame);
+        // Each pass's logic runs after the previous pass was presented.
+        #[cfg(windows)]
+        if let Some(cloaked) = &mut self.cloaked {
+            cloaked.passes += 1;
+            if cloaked.passes > PRESENTED_BEFORE_UNCLOAK {
+                if !spotifast::window::cloak(cloaked.window, false) {
+                    log::warn!("the compositor would not show the new window");
+                }
+                self.cloaked = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         let app = &mut *self.app;
         #[cfg(target_os = "macos")]
         for command in spotifast::mac_menu::drain_commands() {
@@ -1402,7 +1588,21 @@ impl Shell {
                 app.actions.push(action);
             }
         }
+        #[cfg(windows)]
+        let held_geometry = self.maximize.holds().then_some(app.window_geometry);
         app.background_frame(ctx);
+        #[cfg(windows)]
+        if let Some(geometry) = held_geometry {
+            app.window_geometry = geometry;
+            let maximized = ctx.input(|input| input.viewport().maximized);
+            let (next, ask) = self.maximize.step(maximized);
+            self.maximize = next;
+            if ask {
+                // Carried out after this pass is drawn, by when eframe has
+                // shown the window.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
         #[cfg(windows)]
         self.thumbbar
             .sync(app.thumb_state(ctx.system_theme() != Some(egui::Theme::Light)));
